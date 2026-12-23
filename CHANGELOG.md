@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.1b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
+
+- Upstream 0.14.0 with one difference: automatic device restarts are
+  disabled by default (RestartPolicy.enabled=False). A device that
+  repeatedly can't be reached through the gateway switches the gateway
+  instead. Manual reboot buttons are unchanged.
+- Uses the released python-mobius 0.14.0 from PyPI; the fork's test wheel is
+  no longer needed.
+- Not carried over from 0.10.5b6-b15: gateway ranking by reachable members,
+  attribute table kept across restarts, empty relayed polls counted as
+  failures, "Thread network" sensor, Refill button's second press.
+
 ## 0.14.0
 
 - Requires python-mobius 0.14.0.
