@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.1b2 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
+
+- Fixed: Nero pumps report temperatures in tenths of a degree (487 is now
+  shown as 48.7 °C).
+- The supported attribute table, the largest read, is kept across Home
+  Assistant restarts with the device's checksum, so a table changed by a
+  firmware update is read again. "Refresh all data" keeps it too.
+- A gateway through which a device answers small reads but can't be polled
+  (its attribute table can't be read, or batched and individual reads fail)
+  is replaced after 3 such polls, by a member known to fail fewer devices.
+  Without a better one, the gateway stays.
+- Members that failed as gateway themselves are chosen last.
+- A relayed poll that returned nothing counts as failed.
+
 ## 0.14.1b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
 
 - Upstream 0.14.0 with one difference: automatic device restarts are
