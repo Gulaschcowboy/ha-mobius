@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.1b3 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
+
+- No motor power sensor for Nero pumps: they report 1 W at any speed. The
+  existing entity can be deleted.
+
 ## 0.14.1b2 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
 
 - Fixed: Nero pumps report temperatures in tenths of a degree (487 is now

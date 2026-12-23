@@ -628,16 +628,17 @@ def _dose_info_dict(dose) -> Optional[dict[str, Any]]:
     }
 
 
-# Pumps that report their temperatures in tenths of a degree (seen on a Nero 5:
-# 487 for 48.7 °C); other devices report whole degrees.
-_TENTHS_OF_DEGREE_MODELS = {Model.Nero3, Model.Nero5, Model.Nero7}
+# Pumps whose PhysicalValues differ from other devices' (seen on a Nero 5):
+# temperatures are in tenths of a degree (487 for 48.7 °C) instead of whole
+# degrees, and the motor power is 1 at any speed.
+_NERO_MODELS = {Model.Nero3, Model.Nero5, Model.Nero7}
 
 
 def _celsius(model: Optional[Model], value: float) -> float:
     """A temperature from python-mobius in °C. Values below 150 are taken as
     whole degrees for every model, so this stays right if python-mobius
     starts converting them itself."""
-    if model in _TENTHS_OF_DEGREE_MODELS and value >= 150:
+    if model in _NERO_MODELS and value >= 150:
         return value / 10
     return value
 
@@ -722,6 +723,9 @@ async def _fetch_all(
     info["support"] = support_tier(primitive)
     if primitive in PUMP_PRIMITIVES:
         info["telemetry"] = full_poll.pump_telemetry
+        if model in _NERO_MODELS:
+            # Not a reading, so no motor power sensor is created.
+            info["telemetry"] = {**info["telemetry"], "motor_power_watts": None}
         if info["telemetry"].get("gph") is not None and not info["telemetry"].get("gph_reliable"):
             _LOGGER.debug(
                 "%s: gph reading (%s) is not considered reliable for this "

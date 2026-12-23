@@ -1,18 +1,21 @@
-"""Attribute tables kept across restarts, and moving to a gateway through
-which the tank's devices can be polled."""
+"""What this fork adds to upstream: attribute tables kept across restarts,
+moving to a gateway through which the tank's devices can be polled, and the
+values Nero pumps report differently."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from mobius import Model
+from mobius import Model, PrimitiveType
 from mobius.relay import RelayedMobiusDevice
 
 from custom_components.mobius import attribute_store
 from custom_components.mobius.const import (
     BATCH_FAILURE_THRESHOLD, DOMAIN, GATEWAY_FAILURE_THRESHOLD, UNPOLLABLE_VIA_GATEWAY_POLLS,
 )
-from custom_components.mobius.coordinator import MobiusDeviceCoordinator, _celsius
+from custom_components.mobius.coordinator import MobiusDeviceCoordinator, _celsius, _fetch_all
 from custom_components.mobius.gateway_registry import GatewayRegistry
+
+from tests.test_coordinator import _make_fake_pump_device
 
 PAN_ID = 0x1BE1
 GOOD_POLL = {"model_raw": 1, "serial": "radion"}
@@ -174,3 +177,17 @@ async def test_a_changed_table_is_dropped(hass, tank):
 ])
 def test_nero_temperatures_are_tenths_of_a_degree(model, raw, expected):
     assert _celsius(model, raw) == expected
+
+
+@pytest.mark.parametrize(("model", "expected"), [(Model.Nero5, None), (Model.VectraS2, 1)])
+async def test_nero_motor_power_is_left_out(model, expected):
+    """A Nero 5 reports 1 at any speed."""
+    device = _make_fake_pump_device()
+    poll = device.get_full_poll_batch.return_value
+    poll.model = model
+    poll.primitive = PrimitiveType.PumpV1
+    poll.pump_telemetry = {"speed_percent": 80.0, "motor_power_watts": 1}
+
+    info, *_ = await _fetch_all(device, cached_supported_attribute_ids={1})
+
+    assert info["telemetry"] == {"speed_percent": 80.0, "motor_power_watts": expected}
