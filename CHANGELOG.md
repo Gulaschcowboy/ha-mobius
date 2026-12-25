@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.2b4 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
+
+- Automatic restarts can be turned on and off per tank with a new switch.
+  In this fork they stay off by default; the gateway then moves to another
+  device instead.
+- Dosing pumps and return pumps (a Vectra not set to closed loop) are not
+  restarted automatically, unless a second switch allows it. A tank with
+  one of them restarts its other devices one by one instead of all at once.
+  The restart buttons still restart every device.
+- The diagnostics download shows which devices are protected.
+
 ## 0.14.2b3 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
 
 - Operating mode sensor (diagnostic) for Vectra pumps: return pump or
