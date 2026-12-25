@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.2b3 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
+
+- Operating mode sensor (diagnostic) for Vectra pumps: return pump or
+  closed loop.
+
 ## 0.14.2b2 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
 
 - The attribute tables of devices without a table checksum (Nero 5, Versa)
