@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2b2 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
+
+- The attribute tables of devices without a table checksum (Nero 5, Versa)
+  are kept across restarts again, now with their firmware version, so one
+  changed by a firmware update is read again. 0.14.2b1 didn't keep them.
+
 ## 0.14.2b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
 
 Upstream 0.14.1 plus pull requests #9 and #10 as revised after review:
