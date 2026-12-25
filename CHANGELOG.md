@@ -1,35 +1,34 @@
 # Changelog
 
-## 0.14.1b3 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
+## 0.14.2b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
 
-- No motor power sensor for Nero pumps: they report 1 W at any speed. The
-  existing entity can be deleted.
+Upstream 0.14.1 plus pull requests #9 and #10 as revised after review:
 
-## 0.14.1b2 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
-
-- Fixed: Nero pumps report temperatures in tenths of a degree (487 is now
-  shown as 48.7 °C).
-- The supported attribute table, the largest read, is kept across Home
-  Assistant restarts with the device's checksum, so a table changed by a
+- The supported attribute table of each device is kept across Home
+  Assistant restarts, so a device whose table can't be read through the
+  current gateway still comes back after a restart. A table changed by a
   firmware update is read again. "Refresh all data" keeps it too.
 - A gateway through which a device answers small reads but can't be polled
-  (its attribute table can't be read, or batched and individual reads fail)
   is replaced after 3 such polls, by a member known to fail fewer devices.
   Without a better one, the gateway stays.
 - Members that failed as gateway themselves are chosen last.
 - A relayed poll that returned nothing counts as failed.
 
-## 0.14.1b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.0)
+Only in this fork, until settled in issue #11:
 
-- Upstream 0.14.0 with one difference: automatic device restarts are
-  disabled by default (RestartPolicy.enabled=False). A device that
-  repeatedly can't be reached through the gateway switches the gateway
-  instead. Manual reboot buttons are unchanged.
-- Uses the released python-mobius 0.14.0 from PyPI; the fork's test wheel is
-  no longer needed.
-- Not carried over from 0.10.5b6-b15: gateway ranking by reachable members,
-  attribute table kept across restarts, empty relayed polls counted as
-  failures, "Thread network" sensor, Refill button's second press.
+- Automatic device restarts are disabled by default
+  (RestartPolicy.enabled=False). A device that repeatedly can't be reached
+  through the gateway switches the gateway instead. Manual reboot buttons
+  are unchanged.
+
+## 0.14.1
+
+- Requires python-mobius 0.14.1.
+- Nero pump temperatures are shown in degrees, not tenths of a degree
+  (48.7 °C instead of 487 °C). Readings already recorded stay in the history.
+- The motor power sensor of Nero pumps, which always showed 1 W, is
+  removed. Home Assistant may still list its long-term statistics, which
+  can be deleted under Developer tools > Statistics.
 
 ## 0.14.0
 

@@ -13,14 +13,13 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.attribute_tables"
-SAVE_DELAY = 10
 
 _DATA_KEY = "attribute_tables"
 
@@ -36,11 +35,13 @@ async def _async_load(hass: HomeAssistant) -> tuple[Store, dict[str, Any]]:
 
 
 async def async_get(hass: HomeAssistant, serial: str) -> tuple[Optional[set[int]], Optional[int]]:
-    """(attribute ids, SupportedAttributesCRC) stored for `serial`; the ids
-    are None when nothing is stored."""
+    """(attribute ids, SupportedAttributesCRC) stored for `serial`; both None
+    when nothing is stored, or no checksum to notice a change with."""
     _store, tables = await _async_load(hass)
     table = tables.get(serial) or {}
-    return (set(table["ids"]), table.get("crc")) if table.get("ids") else (None, None)
+    if not table.get("ids") or table.get("crc") is None:
+        return None, None
+    return set(table["ids"]), table["crc"]
 
 
 async def async_set(hass: HomeAssistant, serial: str, ids: Optional[set[int]], crc: Optional[int]) -> None:
@@ -54,9 +55,5 @@ async def async_set(hass: HomeAssistant, serial: str, ids: Optional[set[int]], c
         del tables[serial]
     else:
         tables[serial] = table
-
-    @callback
-    def _data() -> dict[str, Any]:
-        return tables
-
-    store.async_delay_save(_data, SAVE_DELAY)
+    # A copy: it is written in another thread, and other devices add theirs.
+    await store.async_save(dict(tables))

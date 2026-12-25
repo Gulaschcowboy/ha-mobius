@@ -628,25 +628,27 @@ def _dose_info_dict(dose) -> Optional[dict[str, Any]]:
     }
 
 
-# Pumps whose PhysicalValues differ from other devices' (seen on a Nero 5):
-# temperatures are in tenths of a degree (487 for 48.7 °C) instead of whole
-# degrees, and the motor power is 1 at any speed.
-_NERO_MODELS = {Model.Nero3, Model.Nero5, Model.Nero7}
+class EmptyRelayedPoll(Exception):
+    """A relayed poll returned no data at all."""
 
 
-def _celsius(model: Optional[Model], value: float) -> float:
-    """A temperature from python-mobius in °C. Values below 150 are taken as
-    whole degrees for every model, so this stays right if python-mobius
-    starts converting them itself."""
-    if model in _NERO_MODELS and value >= 150:
-        return value / 10
-    return value
+def _is_empty(full_poll) -> bool:
+    """Whether a poll read nothing. The model and serial only count when this
+    poll read them: otherwise they come from the static cache, and only the
+    attributes read by every poll tell."""
+    info = full_poll.device_info
+    if full_poll.static_read and (info.get("model_raw") is not None or info.get("serial") is not None):
+        return False
+    return (
+        info.get("error_state") is None
+        and full_poll.metadata.epoch is None and full_poll.metadata.local_time is None
+    )
 
 
 async def _fetch_all(
     device, cached_supported_attribute_ids=None, batch_disabled=False,
     cached_primitive_type=None, cached_model=None, group: Optional[PanGroup] = None,
-    configuration_cache: Optional[ConfigurationCache] = None,
+    configuration_cache: Optional[ConfigurationCache] = None, relayed: bool = False,
 ) -> tuple[dict[str, Any], set[int], bool, Optional[PrimitiveType], Optional[Model]]:
     """
     One poll (get_full_poll_batch()). `device` is a MobiusDevice or a
@@ -671,6 +673,8 @@ async def _fetch_all(
       (light intensities are still computed every poll, from the cached
       schedule), and the rarely-changing attributes every
       STATIC_REFRESH_INTERVAL. Optional.
+    relayed: the poll goes through a gateway; raises EmptyRelayedPoll when
+      nothing could be read.
     """
     now = dt_util.now()
     minute_of_day = now.hour * 60 + now.minute
@@ -700,6 +704,11 @@ async def _fetch_all(
         cache=configuration_cache,
     )
     poll_seconds = time.monotonic() - poll_started
+    if relayed and _is_empty(full_poll):
+        if configuration_cache is not None:
+            # An empty reply to a static read was cached as well.
+            configuration_cache.invalidate_static()
+        raise EmptyRelayedPoll(f"no attribute of {device.serial} could be read")
     primitive, model = full_poll.primitive, full_poll.model
     used_batch = full_poll.used_batch
     if configuration_cache is not None and full_poll.configuration_read:
@@ -714,18 +723,13 @@ async def _fetch_all(
         )
         supported_attribute_ids_to_cache = None
     info = dict(full_poll.device_info)
-    info["temperatures"] = {
-        sensor.name: _celsius(model, value) for sensor, value in full_poll.temperatures.items()
-    }
+    info["temperatures"] = {sensor.name: value for sensor, value in full_poll.temperatures.items()}
     metadata = full_poll.metadata
     light_poll = full_poll.light_poll
 
     info["support"] = support_tier(primitive)
     if primitive in PUMP_PRIMITIVES:
         info["telemetry"] = full_poll.pump_telemetry
-        if model in _NERO_MODELS:
-            # Not a reading, so no motor power sensor is created.
-            info["telemetry"] = {**info["telemetry"], "motor_power_watts": None}
         if info["telemetry"].get("gph") is not None and not info["telemetry"].get("gph_reliable"):
             _LOGGER.debug(
                 "%s: gph reading (%s) is not considered reliable for this "
@@ -832,10 +836,6 @@ async def _fetch_all(
     )
 
     return info, supported_attribute_ids_to_cache, used_batch, primitive, model
-
-
-class EmptyRelayedPoll(Exception):
-    """A relayed poll returned no data at all."""
 
 
 class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -1021,10 +1021,13 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         schedule, and the attributes that rarely change (the tank's
         "Refresh all data" button).
 
-        The supported attribute table is kept: reading it again can fail
-        through the current gateway, which would take a working device
-        down, and every poll notices a changed table anyway."""
+        The supported attribute table is kept when its checksum is known:
+        reading it again can fail through the current gateway, which would
+        take a working device down, and every poll notices a changed table
+        anyway."""
         crc = self.configuration_cache.supported_attributes_crc
+        if crc is None:
+            self._supported_attribute_ids = None
         self.configuration_cache.clear()
         self.configuration_cache.supported_attributes_crc = crc
 
@@ -1039,11 +1042,12 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _store_attribute_table(self) -> None:
         """Keeps the table after a successful poll, or drops the kept one
-        when the poll found it changed."""
-        await attribute_store.async_set(
-            self.hass, self.serial, self._supported_attribute_ids,
-            self.configuration_cache.supported_attributes_crc,
-        )
+        when the poll found it changed. A table whose checksum isn't known
+        is not kept: nothing would notice when it changes."""
+        crc = self.configuration_cache.supported_attributes_crc
+        if self._supported_attribute_ids is not None and crc is None:
+            return
+        await attribute_store.async_set(self.hass, self.serial, self._supported_attribute_ids, crc)
 
     async def _record_reachable_poll_failure(self, expected_generation: int) -> None:
         """A relayed poll failed although the device answers small reads.
@@ -1243,12 +1247,8 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 device, cached_supported_attribute_ids=self._supported_attribute_ids,
                 batch_disabled=self._batch_disabled,
                 cached_primitive_type=self._primitive_type, cached_model=self._model, group=group,
-                configuration_cache=self.configuration_cache,
+                configuration_cache=self.configuration_cache, relayed=not is_gateway,
             )
-            if not is_gateway and data.get("model_raw", "") is None and data.get("serial", "") is None:
-                # Nothing could be read: the reads after a relay timeout
-                # fail at once, some of them softly.
-                raise EmptyRelayedPoll(f"no attribute of {self.serial} could be read")
             self._record_batch_result(used_batch)
             await self._store_attribute_table()
             self.registry.update_radio_type(
