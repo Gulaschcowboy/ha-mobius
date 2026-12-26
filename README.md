@@ -16,7 +16,8 @@ Not affiliated with or endorsed by any of these companies.
   device, and share a single Bluetooth connection: one device (the
   gateway) is connected and the others are reached through it. The
   gateway moves to another device automatically when it fails. A device
-  that can't be reached through the gateway is restarted automatically,
+  that can't be reached through the gateway is first tried through
+  another one; if that doesn't help, it is restarted automatically,
   escalating to every unreachable device and then the whole tank if
   needed (at most one tank restart per hour). Dosing pumps and return
   pumps are left out unless you allow it, and automatic restarts can be

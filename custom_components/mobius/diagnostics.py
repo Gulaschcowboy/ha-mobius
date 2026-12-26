@@ -149,6 +149,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "automatic_pump_restarts_enabled": group.restart_policy.restart_pumps,
             "restarted_individually": sorted(group.restarted_individually),
             "restart_step": group.restart_step,
+            "episode_replaced_gateway": group.episode_replaced_gateway,
             "last_relay_failure_at": _isoformat(group.last_relay_failure_at),
             "restart_lockout_until": _isoformat(group.restart_lockout_until),
         } if group is not None else None,

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A device that can't be reached through the gateway is no longer
+  restarted right away: another gateway is tried first, at most once until
+  no device has failed for 10 minutes. Devices are only restarted when that
+  doesn't help, or when no better gateway is available.
+
 ## 0.14.2
 
 - The supported attribute table of each device is kept across Home

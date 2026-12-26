@@ -45,9 +45,9 @@ GATEWAY_FAILURE_THRESHOLD = 3
 SHUTDOWN_DISCONNECT_TIMEOUT = 10
 
 # Consecutive failed relayed reads to one target, through a gateway whose own
-# reads succeed, before the target is restarted (see "Automatic restarts" in
-# gateway_registry.py), or, with automatic restarts disabled, before another
-# gateway is forced. A gateway can lose its mesh route to a single target
+# reads succeed, before another gateway is tried or the target is restarted
+# (see "Automatic restarts" in gateway_registry.py), or, with automatic
+# restarts disabled, before another gateway is forced. A gateway can lose its mesh route to a single target
 # while everything else works. Counted separately from gateway failures so
 # the logs show which problem occurred.
 RELAY_FAILURE_THRESHOLD = 3

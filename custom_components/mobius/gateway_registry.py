@@ -20,10 +20,10 @@ not K32W. A member that joins later never
 replaces a working gateway; only GATEWAY_FAILURE_THRESHOLD consecutive
 gateway failures, a gateway that is gone (disconnected and not advertising
 for GATEWAY_GONE_AFTER, replaced at once), the gateway leaving the group,
-(with automatic
-restarts disabled) RELAY_FAILURE_THRESHOLD failed relays to one target, or
-a member that answers small reads but can't be polled through it
-(record_unpollable_via_gateway()) change it.
+RELAY_FAILURE_THRESHOLD failed relays to one target (with automatic restarts
+enabled, at most once per episode, see below), or a member that answers
+small reads but can't be polled through it (record_unpollable_via_gateway())
+change it.
 
 ## Failover
 
@@ -38,8 +38,11 @@ group with no other member is left without a gateway.
 ## Automatic restarts
 
 A target that fails RELAY_FAILURE_THRESHOLD consecutive relayed reads while
-the gateway works is restarted rather than switching gateway, escalating
-within an episode:
+the gateway works may only have lost its route through that gateway. So
+another gateway is tried first, once per episode, when a member that is
+advertising is known (or, untried, assumed) to do better (see
+_try_other_gateway()). After that, or without such a member, devices are
+restarted, escalating within the episode:
 
 1. The target alone, the first time it reaches the threshold.
 2. Every member currently failing, when a target that was already
@@ -213,6 +216,9 @@ class PanGroup:
     restart_step: int = 0
     last_relay_failure_at: Optional[datetime] = None
     restart_lockout_until: Optional[datetime] = None
+    # The gateway replaced in this episode before restarting anything; None
+    # while no other one has been tried.
+    episode_replaced_gateway: Optional[str] = None
     # Serials in the last mesh peer list read successfully through the
     # gateway, and when (time.monotonic()); None before the first read.
     mesh_serials: Optional[set[str]] = None
@@ -701,10 +707,11 @@ class GatewayRegistry:
     ) -> Optional[RestartAction]:
         """Records a failed relayed read to `target_serial` through a gateway whose
         own reads succeed. When the target reaches RELAY_FAILURE_THRESHOLD
-        consecutive failures, returns the RestartAction to carry out (see
-        "Automatic restarts"), or, with the group's restart policy disabled,
-        promotes another gateway and resets every member's relay failure
-        count. Returns None otherwise. Failures during the target's recovery
+        consecutive failures, tries another gateway or returns the
+        RestartAction to carry out (see "Automatic restarts"), or, with the
+        group's restart policy disabled, always promotes another gateway. A
+        new gateway resets every member's relay failure count. Returns None
+        unless there is something to restart. Failures during the target's recovery
         window are not counted. `expected_generation` as in
         record_gateway_failure().
         """
@@ -741,6 +748,10 @@ class GatewayRegistry:
                 return None
 
             if group.restart_policy.enabled:
+                if group.restart_lockout_until is not None and now >= group.restart_lockout_until:
+                    self._end_restart_episode(group, "the tank restart lockout ended")
+                if await self._try_other_gateway(group, target_serial):
+                    return None
                 return self._next_restart(group, target_serial, now)
 
             await self._promote_away_from_current_gateway(
@@ -749,6 +760,55 @@ class GatewayRegistry:
             for other_member in group.members.values():
                 other_member.consecutive_relay_failures = 0
             return None
+
+    async def _try_other_gateway(self, group: PanGroup, target_serial: str) -> bool:
+        """
+        Replaces the gateway, which can't reach `target_serial`, instead of
+        restarting anything. Returns whether it did. Only once per episode,
+        and only by a member that:
+
+        - isn't the target, and is advertising (so it can be connected to);
+        - isn't known to fail the target;
+        - is known (or, untried, assumed) to fail fewer members than the
+          current gateway, the target included.
+
+        The target is recorded as failing through the current gateway, so
+        that record_unpollable_via_gateway() doesn't return to it. When it
+        fails through the new one too, the device is at fault rather than
+        the route, and that record is removed. Must be called with
+        group.lock held.
+        """
+        from .coordinator import is_advertising
+
+        replaced = group.episode_replaced_gateway
+        if replaced is not None:
+            group.unpollable_via.get(replaced, set()).discard(target_serial)
+            return False
+        current = group.gateway_serial
+        if current is None:
+            return False
+        limit = len(group.unpollable_via.get(current, set()) & set(group.members) | {target_serial})
+        better = {
+            serial for serial in group.members
+            if serial not in (current, target_serial)
+            and target_serial not in group.unpollable_via.get(serial, set())
+            and self._badness(group, serial) < limit
+            and is_advertising(self.hass, serial)
+        }
+        if not better:
+            _LOGGER.debug(
+                "No other gateway to try for %s in pan_id %#06x", target_serial, group.pan_id,
+            )
+            return False
+        group.unpollable_via.setdefault(current, set()).add(target_serial)
+        group.episode_replaced_gateway = current
+        await self._promote_away_from_current_gateway(
+            group,
+            f"can't reach {target_serial} ({RELAY_FAILURE_THRESHOLD} consecutive failed polls); "
+            "trying another gateway before restarting it",
+            avoid=set(group.members) - better,
+        )
+        return True
 
     def _next_restart(self, group: PanGroup, target_serial: str, now: datetime) -> Optional[RestartAction]:
         """The next escalation step for `target_serial`, which just reached
@@ -759,16 +819,14 @@ class GatewayRegistry:
         """
         policy = group.restart_policy
         if group.restart_lockout_until is not None:
-            if now < group.restart_lockout_until:
-                group.members[target_serial].consecutive_relay_failures = 0
-                _LOGGER.debug(
-                    "%s unreachable through gateway %r for pan_id %#06x -- no automatic "
-                    "restart until %s (tank restarted recently)",
-                    target_serial, group.gateway_serial, group.pan_id,
-                    format_local_until(group.restart_lockout_until, now),
-                )
-                return None
-            self._end_restart_episode(group, "the tank restart lockout ended")
+            group.members[target_serial].consecutive_relay_failures = 0
+            _LOGGER.debug(
+                "%s unreachable through gateway %r for pan_id %#06x -- no automatic "
+                "restart until %s (tank restarted recently)",
+                target_serial, group.gateway_serial, group.pan_id,
+                format_local_until(group.restart_lockout_until, now),
+            )
+            return None
 
         def allowed(serials: Iterable[str]) -> list[str]:
             return [s for s in serials if policy.restart_pumps or not group.restart_protected(s)]
@@ -825,12 +883,13 @@ class GatewayRegistry:
         group.restarted_individually.clear()
         group.restart_step = 0
         group.restart_lockout_until = None
+        group.episode_replaced_gateway = None
 
     def _maybe_end_restart_episode(self, group: PanGroup, now: datetime) -> None:
         """Ends the restart episode once RestartPolicy.escalation_reset_after
         has passed without a failed relayed read (not during a lockout,
         which ends the episode itself)."""
-        if not group.restarted_individually and group.restart_step == 0:
+        if not group.restarted_individually and group.restart_step == 0 and group.episode_replaced_gateway is None:
             return
         if group.restart_lockout_until is not None and now < group.restart_lockout_until:
             return
