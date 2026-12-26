@@ -5,11 +5,12 @@ joiners), failover/promotion, pan_id moves, and cross-group isolation.
 """
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from mobius import Model
@@ -493,7 +494,23 @@ async def _fail_relay_times(registry, pan_id, target_serial, times, now):
     return result
 
 
+@contextlib.contextmanager
+def _advertising(**rssi_by_serial):
+    """Only these members advertise, with their RSSI."""
+    with patch(
+        "custom_components.mobius.coordinator.advertising_rssi",
+        side_effect=lambda hass, serial: rssi_by_serial.get(serial),
+    ), patch(
+        "custom_components.mobius.coordinator.is_advertising",
+        side_effect=lambda hass, serial: serial in rssi_by_serial,
+    ):
+        yield
+
+
 class TestAutomaticRestarts:
+    """Without another gateway to try first (TestOtherGatewayBeforeRestart):
+    no member advertises."""
+
     @pytest.mark.asyncio
     async def test_restarts_are_disabled_by_default(self, registry):
         for serial in ("gw", "pump1"):
@@ -512,7 +529,9 @@ class TestAutomaticRestarts:
         group.restart_policy = RestartPolicy(enabled=True)
         for member in group.members.values():
             member.restart_protected = False
-        return group
+        registry.update_mesh_peers(PAN_A, set(group.members), 0.0)
+        with _advertising():
+            yield group
 
     @pytest.mark.asyncio
     async def test_step_1_restarts_only_the_failing_target(self, registry, tank):
@@ -635,6 +654,19 @@ class TestAutomaticRestarts:
         assert action.step == 3
         assert action.tank is whole_tank
 
+    @pytest.mark.parametrize("restart_pumps", [False, True])
+    @pytest.mark.asyncio
+    async def test_no_reboot_all_before_the_peer_list_is_read(self, registry, tank, restart_pumps):
+        """A pump that isn't in Home Assistant may be on the mesh."""
+        tank.mesh_serials = None
+        registry.update_restart_policy(PAN_A, enabled=True, restart_pumps=restart_pumps)
+        tank.restarted_individually.add("pump1")
+        tank.restart_step = 2
+
+        action = await _fail_relay_times(registry, PAN_A, "pump1", RELAY_FAILURE_THRESHOLD, T0)
+        assert action.step == 3
+        assert action.tank is restart_pumps
+
     @pytest.mark.asyncio
     async def test_protected_devices_are_restarted_when_allowed(self, registry, tank):
         tank.members["pump1"].restart_protected = True
@@ -672,6 +704,113 @@ class TestAutomaticRestarts:
         await registry.join(PAN_A, "solo", rssi=-50)
         registry.update_restart_policy(PAN_A, restart_pumps=True)
         assert registry.group(PAN_A).restart_policy == RestartPolicy(enabled=True, restart_pumps=True)
+
+
+class TestOtherGatewayBeforeRestart:
+    """A target that fails RELAY_FAILURE_THRESHOLD relayed reads is tried
+    through another gateway, once per episode, before it is restarted."""
+
+    @pytest.fixture
+    async def tank(self, registry):
+        for serial in ("gw", "pump", "light1", "light2"):
+            await registry.join(PAN_A, serial, rssi=-50)
+        group = registry.group(PAN_A)
+        group.gateway_serial = "gw"
+        group.restart_policy = RestartPolicy(enabled=True)  # off by default in this fork
+        for member in group.members.values():
+            member.restart_protected = False
+        with _advertising(pump=-40, light1=-60, light2=-70):
+            yield group
+
+    @staticmethod
+    async def _fail(registry, now=T0, target="pump"):
+        return await _fail_relay_times(registry, PAN_A, target, RELAY_FAILURE_THRESHOLD, now)
+
+    @pytest.mark.asyncio
+    async def test_another_gateway_is_tried_first(self, registry, tank, caplog):
+        """Not the target itself, although it has the best RSSI."""
+        assert await self._fail(registry) is None
+        assert tank.gateway_serial == "light1"
+        assert tank.episode_replaced_gateway == "gw"
+        assert tank.restarted_individually == set()
+        assert not tank.members["pump"].is_recovering(T0)
+        assert "trying another gateway before restarting it" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_only_once_per_episode_then_restarts_escalate(self, registry, tank):
+        await self._fail(registry)
+
+        assert await self._fail(registry) == RestartAction(PAN_A, step=1, serials=("pump",))
+        after_recovery = T0 + RESTART_RECOVERY_WINDOW
+        assert (await self._fail(registry, after_recovery)).step == 2
+        # Another target of the same episode doesn't get a switch either.
+        assert await self._fail(registry, target="light2") == RestartAction(PAN_A, step=1, serials=("light2",))
+        assert tank.gateway_serial == "light1"
+
+    @pytest.mark.asyncio
+    async def test_a_new_episode_may_switch_again(self, registry, tank):
+        await self._fail(registry)
+        before = T0 + RESTART_ESCALATION_RESET_AFTER - timedelta(seconds=1)
+        registry.record_relay_success(PAN_A, "pump", now=before)
+        assert tank.episode_replaced_gateway == "gw"
+
+        quiet = T0 + RESTART_ESCALATION_RESET_AFTER
+        registry.record_relay_success(PAN_A, "pump", now=quiet)
+        assert tank.episode_replaced_gateway is None
+        assert await self._fail(registry, quiet) is None
+        # Not back to "gw", which is known to fail the pump.
+        assert tank.gateway_serial == "light2"
+
+    @pytest.mark.asyncio
+    async def test_the_lockout_ends_the_episode(self, registry, tank):
+        tank.episode_replaced_gateway = "light1"
+        tank.restart_step = 3
+        tank.restart_lockout_until = T0 + TANK_RESTART_LOCKOUT
+        assert await self._fail(registry) is None
+        assert tank.gateway_serial == "gw"
+
+        assert await self._fail(registry, T0 + TANK_RESTART_LOCKOUT) is None
+        assert tank.gateway_serial == "light1"
+        assert tank.restart_step == 0
+
+    @pytest.mark.asyncio
+    async def test_restarts_at_once_without_a_gateway_to_try(self, registry, tank):
+        """Only the target advertises."""
+        with _advertising(pump=-40):
+            assert await self._fail(registry) == RestartAction(PAN_A, step=1, serials=("pump",))
+        assert tank.gateway_serial == "gw"
+        assert tank.unpollable_via == {}
+
+    @pytest.mark.asyncio
+    async def test_a_gateway_known_to_do_no_better_is_not_tried(self, registry, tank):
+        tank.unpollable_via = {"light1": {"pump"}, "light2": {"gw"}}  # one failed member each, like "gw"
+        assert await self._fail(registry) == RestartAction(PAN_A, step=1, serials=("pump",))
+        assert tank.gateway_serial == "gw"
+
+    @pytest.mark.asyncio
+    async def test_the_replaced_gateway_is_not_returned_to_for_another_device(self, registry, tank):
+        """"light1" can't poll "light2", but "gw" can't reach the pump."""
+        with _advertising(pump=-40, light1=-60):
+            tank.failed_as_gateway = {"pump", "light2"}
+            await self._fail(registry)
+            assert tank.gateway_serial == "light1"
+            assert not await registry.record_unpollable_via_gateway(PAN_A, "light2", tank.generation)
+        assert tank.gateway_serial == "light1"
+
+    @pytest.mark.asyncio
+    async def test_a_target_failing_through_both_is_not_held_against_the_first(self, registry, tank):
+        await self._fail(registry)
+        assert tank.unpollable_via["gw"] == {"pump"}
+        await self._fail(registry)
+        assert tank.unpollable_via["gw"] == set()
+
+    @pytest.mark.asyncio
+    async def test_a_protected_pump_gets_the_gateway_switch_too(self, registry, tank):
+        tank.members["pump"].restart_protected = True
+        assert await self._fail(registry) is None
+        assert tank.gateway_serial == "light1"
+        assert await self._fail(registry) is None
+        assert not tank.members["pump"].is_recovering(T0)
 
 
 class TestLeave:

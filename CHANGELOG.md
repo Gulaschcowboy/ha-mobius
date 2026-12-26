@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.14.3b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.2)
+
+Upstream 0.14.2 plus pull request #14. Automatic restarts stay off by
+default in this fork; the first point only applies when they are on.
+
+- A device that can't be reached through the gateway is no longer
+  restarted right away: another gateway is tried first, at most once until
+  no device has failed for 10 minutes. Devices are only restarted when that
+  doesn't help, or when no better gateway is available.
+
+## 0.14.2
+
+- The supported attribute table of each device is kept across Home
+  Assistant restarts, so a device whose table can't be read through the
+  current gateway still comes back after a restart. A table changed by a
+  firmware update is read again. "Refresh all data" keeps it too.
+- Operating mode sensor (diagnostic) for Vectra pumps: return pump or
+  closed loop.
+- A gateway through which a device answers small reads but can't be polled
+  is replaced after 3 such polls, by a member known to fail fewer devices.
+  Without a better one, the gateway stays.
+- Members that failed as gateway themselves are chosen last.
+- A relayed poll that returned nothing counts as failed.
+- Automatic restarts can be turned off per tank with a new switch. The
+  gateway then moves to another device instead.
+- Dosing pumps and return pumps (a Vectra not set to closed loop) are no
+  longer restarted automatically, unless a second switch allows it. A tank
+  with one of them restarts its other devices one by one instead of all at
+  once. The restart buttons still restart every device.
+
 ## 0.14.2b4 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.1)
 
 - Automatic restarts can be turned on and off per tank with a new switch.
