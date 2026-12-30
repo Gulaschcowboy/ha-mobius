@@ -10,14 +10,18 @@
 """
 
 import time
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from bleak.exc import BleakCharacteristicNotFoundError
+from homeassistant.util import dt as dt_util
 from tests.common import MockConfigEntry
 
 from custom_components.mobius import MobiusRuntimeData, _async_revalidate_tank, _async_watch_advertisements
-from custom_components.mobius.const import CONF_DEVICES, CONF_PAN_ID, CONF_SERIAL, DOMAIN, RELAY_FAILURE_THRESHOLD
+from custom_components.mobius.const import (
+    CONF_DEVICES, CONF_PAN_ID, CONF_SERIAL, DOMAIN, MARK_UNAVAILABLE_AFTER, RELAY_FAILURE_THRESHOLD,
+)
 from custom_components.mobius.coordinator import (
     DeviceNotAdvertising, GatewayReplaced, MobiusConnectionManager, MobiusDeviceCoordinator,
     _connect, _find_in_bluetooth_cache,
@@ -229,6 +233,50 @@ class TestAbsentDevices:
         assert group.members[PUMP2_SERIAL].consecutive_relay_failures == 0
         infos = [r for r in caplog.records if r.levelname == "INFO" and r.message.startswith(f"{PUMP2_SERIAL} is absent")]
         assert len(infos) == 1  # logged once, not every poll
+
+    async def _absent_after(self, hass, since_success, polls=1, bluetooth_only=False):
+        """(coordinator, entry) after `polls` polls of a device missing from
+        the peer list that was last read successfully `since_success` ago,
+        with the peer list read again before the last of them."""
+        registry, group = await _tank(hass)
+        _mark_gateway_connected(group)
+        registry.update_mesh_peers(PAN_ID, {PUMP_SERIAL}, time.monotonic())
+        entry = MagicMock()
+        entry.runtime_data = MobiusRuntimeData(coordinators={})
+        coordinator = MobiusDeviceCoordinator(hass, entry, registry, PUMP2_SERIAL, PAN_ID, bluetooth_only=bluetooth_only)
+        coordinator.data = {}
+        coordinator._last_success = dt_util.utcnow() - since_success
+        with _advertising():
+            for _ in range(polls):
+                entry.runtime_data.last_mesh_refresh = 123.0
+                await coordinator.async_refresh()
+        assert coordinator.absent
+        return coordinator, entry
+
+    async def test_the_peer_list_is_read_again_before_the_device_becomes_unavailable(self, hass):
+        """Also when the second list misses it too."""
+        coordinator, entry = await self._absent_after(hass, timedelta(seconds=30), polls=2)
+        assert entry.runtime_data.last_mesh_refresh is None
+        assert coordinator.last_update_success
+
+    async def test_the_device_is_polled_again_once_the_new_peer_list_has_it(self, hass):
+        coordinator, _entry = await self._absent_after(hass, timedelta(seconds=30))
+        coordinator.registry.update_mesh_peers(PAN_ID, {PUMP_SERIAL, PUMP2_SERIAL}, time.monotonic())
+        with patch.object(coordinator, "_fetch_through_gateway", AsyncMock(return_value={})) as fetch, _advertising():
+            await coordinator.async_refresh()
+        fetch.assert_awaited_once()
+        assert not coordinator.absent
+
+    async def test_a_device_that_stays_away_is_looked_for_at_the_normal_interval(self, hass):
+        away = MARK_UNAVAILABLE_AFTER + timedelta(seconds=1)
+        _coordinator, entry = await self._absent_after(hass, away)
+        assert entry.runtime_data.last_mesh_refresh is None  # once, when it is first noticed
+        _coordinator, entry = await self._absent_after(hass, away, polls=2)
+        assert entry.runtime_data.last_mesh_refresh == 123.0
+
+    async def test_an_absent_bluetooth_only_device_does_not_cause_a_peer_read(self, hass):
+        _coordinator, entry = await self._absent_after(hass, timedelta(seconds=30), bluetooth_only=True)
+        assert entry.runtime_data.last_mesh_refresh == 123.0
 
     async def test_device_advertising_is_not_absent_even_when_missing_from_the_peer_list(self, hass):
         registry, group = await _tank(hass)

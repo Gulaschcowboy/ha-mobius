@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.4b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.3)
+
+Automatic restarts stay off by default in this fork.
+
+- A device missing from one reading of the tank's mesh device list, and not
+  heard over Bluetooth, no longer becomes unavailable for a minute or more:
+  the list is read again within a minute instead of after five.
+
+## 0.14.3
+
+- A device that can't be reached through the gateway is no longer
+  restarted right away: another gateway is tried first, at most once until
+  no device has failed for 10 minutes. Devices are only restarted when that
+  doesn't help, or when no better gateway is available.
+
 ## 0.14.3b1 (fork Gulaschcowboy/ha-mobius, test build on upstream 0.14.2)
 
 Upstream 0.14.2 plus pull request #14. Automatic restarts stay off by

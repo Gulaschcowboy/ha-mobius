@@ -1228,6 +1228,15 @@ class MobiusDeviceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _fetch(self) -> dict[str, Any]:
         await self._check_bluetooth_only()
         if self._is_absent():
+            if not self.bluetooth_only and (
+                not self.absent
+                or (self._last_success is not None and dt_util.utcnow() - self._last_success < MARK_UNAVAILABLE_AFTER)
+            ):
+                # A peer list can miss a device that is still there. Waiting
+                # MESH_PEER_REFRESH_INTERVAL for the next one would make it
+                # unavailable, so the list is read at every tank check until
+                # the device is back or has become unavailable.
+                self._request_mesh_peer_read()
             self._set_absent(True, "not advertising" if self.bluetooth_only else "not on the mesh and not advertising")
             raise DeviceAbsent(f"{self.serial} is absent (powered off or out of range) -- not polling it")
         self._set_absent(False, "present")
