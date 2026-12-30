@@ -120,7 +120,8 @@ TANK_REVALIDATION_INTERVAL = timedelta(minutes=1)
 # How often the tank check reads the mesh peer list through the gateway
 # (mesh addresses, each device's last-seen time on the mesh, devices that
 # moved between tanks). The other parts of the check run every
-# TANK_REVALIDATION_INTERVAL.
+# TANK_REVALIDATION_INTERVAL. Read earlier when a device seems absent (see
+# MobiusDeviceCoordinator._fetch()).
 MESH_PEER_REFRESH_INTERVAL = timedelta(minutes=5)
 
 # How often each device's rarely-changing attributes (identity, firmware and

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A device missing from one reading of the tank's mesh device list, and not
+  heard over Bluetooth, no longer becomes unavailable for a minute or more:
+  the list is read again within a minute instead of after five.
+
 ## 0.14.3
 
 - A device that can't be reached through the gateway is no longer
